@@ -164,6 +164,7 @@ class OpenQP:
         input_dict['guess']['continue_geom'] = 'false'
         input_dict['guess']['save_mol'] = 'true'
         input_dict['properties']['export'] = 'true'
+        input_dict['properties']['title'] = self.project
         # note: default [nac]dt is 1, nacme will be divided by dt in FSSH
 
         if self.nactype == 'dcm':
@@ -239,16 +240,12 @@ openqp ${OPENQP_PROJECT}.inp --nompi
         ## clean calculation folder
         os.system("rm %s/*.log > /dev/null 2>&1" % self.workdir)
         # os.system("rm %s/*.json > /dev/null 2>&1" % self.workdir)
-        os.system("rm %s/energies > /dev/null 2>&1" % self.workdir)
-        os.system("rm %s/energies_s > /dev/null 2>&1" % self.workdir)
-        os.system("rm %s/energies_t > /dev/null 2>&1" % self.workdir)
-        os.system("rm %s/grad_* > /dev/null 2>&1" % self.workdir)
-        os.system("rm %s/grad_* > /dev/null 2>&1" % self.workdir)
-        os.system("rm %s/nacme > /dev/null 2>&1" % self.workdir)
-        os.system("rm %s/dcme > /dev/null 2>&1" % self.workdir)
-        os.system("rm %s/nac_* > /dev/null 2>&1" % self.workdir)
-        os.system("rm %s/soc_* > /dev/null 2>&1" % self.workdir)
-        os.system("rm %s/socme > /dev/null 2>&1" % self.workdir)
+        os.system("rm %s/*.energies* %s/energies* > /dev/null 2>&1" % (self.workdir, self.workdir))
+        os.system("rm %s/*.grad_* %s/grad_* > /dev/null 2>&1" % (self.workdir, self.workdir))
+        os.system("rm %s/*.nacme* %s/nacme* > /dev/null 2>&1" % (self.workdir, self.workdir))
+        os.system("rm %s/*.dcme* %s/dcme* > /dev/null 2>&1" % (self.workdir, self.workdir))
+        os.system("rm %s/*.nac_* %s/nac_* > /dev/null 2>&1" % (self.workdir, self.workdir))
+        os.system("rm %s/*.soc_* %s/soc_* %s/*.socme %s/socme > /dev/null 2>&1" % ((self.workdir,) * 4))
 
         ## setup input
         self._write_openqp(x, q)
@@ -354,6 +351,16 @@ openqp ${OPENQP_PROJECT}.inp --nompi
         self.results = pyoqp.results()
         os.chdir(maindir)
 
+    def _export_file(self, name):
+        ## OpenQP 1.4 prefixes exports with [properties] title, which PyRAI2MD
+        ## sets to the project name; prefer it over the legacy bare name
+        path = '%s/%s.%s' % (self.workdir, self.project, name)
+        if os.path.exists(path):
+            return path
+
+        path = '%s/%s' % (self.workdir, name)
+        return path if os.path.exists(path) else None
+
     def _read_data_io(self, natom):
         ## read OpenQP output and pack data
 
@@ -374,11 +381,13 @@ openqp ${OPENQP_PROJECT}.inp --nompi
         gradient = []
 
         if self.method == 'hf':
-            if os.path.exists('%s/energies' % self.workdir):
-                energy = np.loadtxt('%s/energies' % self.workdir).reshape(-1)[0:1]  # pick the first
+            path = self._export_file('energies')
+            if path is not None:
+                energy = np.loadtxt(path).reshape(-1)[0:1]  # pick the first
 
-            if os.path.exists('%s/grad_0' % self.workdir):
-                g = np.loadtxt('%s/grad_0' % self.workdir)
+            path = self._export_file('grad_0')
+            if path is not None:
+                g = np.loadtxt(path)
             else:
                 g = [[0, 0, 0] for _ in range(natom)]
 
@@ -388,15 +397,20 @@ openqp ${OPENQP_PROJECT}.inp --nompi
             if len(self.ci) > 1:
                 ## pack energy and force per spin ladder, each file holds the reference state first
                 for spin in range(len(self.ci)):
-                    label = 's' if spin == 0 else 't'
+                    if spin < len(self.mult):
+                        label = {1: 's', 3: 't', 5: 'q'}.get(int(self.mult[spin]), 's' if spin == 0 else 't')
+                    else:
+                        label = 's' if spin == 0 else 't'
 
-                    if os.path.exists('%s/energies_%s' % (self.workdir, label)):
-                        e = np.loadtxt('%s/energies_%s' % (self.workdir, label)).reshape(-1)
+                    path = self._export_file('energies_%s' % label)
+                    if path is not None:
+                        e = np.loadtxt(path).reshape(-1)
                         energy += list(e[1: self.ci[spin] + 1])  # skip the reference
 
                     for i in range(self.ci[spin]):
-                        if os.path.exists('%s/grad_%s_%s' % (self.workdir, label, i + 1)):
-                            g = np.loadtxt('%s/grad_%s_%s' % (self.workdir, label, i + 1))
+                        path = self._export_file('grad_%s_%s' % (label, i + 1))
+                        if path is not None:
+                            g = np.loadtxt(path)
                         else:
                             g = [[0, 0, 0] for _ in range(natom)]
 
@@ -405,13 +419,15 @@ openqp ${OPENQP_PROJECT}.inp --nompi
                 energy = np.array(energy)
 
             else:
-                if os.path.exists('%s/energies' % self.workdir):
-                    energy = np.loadtxt('%s/energies' % self.workdir).reshape(-1)[1: self.nstate + 1]  # skip the reference
+                path = self._export_file('energies')
+                if path is not None:
+                    energy = np.loadtxt(path).reshape(-1)[1: self.nstate + 1]  # skip the reference
 
                 ## pack force
                 for i in range(self.nstate):
-                    if os.path.exists('%s/grad_%s' % (self.workdir, i + 1)):
-                        g = np.loadtxt('%s/grad_%s' % (self.workdir, i + 1))
+                    path = self._export_file('grad_%s' % (i + 1))
+                    if path is not None:
+                        g = np.loadtxt(path)
                     else:
                         g = [[0, 0, 0] for _ in range(natom)]
 
@@ -424,16 +440,17 @@ openqp ${OPENQP_PROJECT}.inp --nompi
         if self.nactype == 'nac':
             for pair in self.nac_coupling:
                 pa, pb = pair
-                if os.path.exists('%s/nac_%s_%s' % (self.workdir, pa + 1, pb + 1)):
-                    n = np.loadtxt('%s/nac_%s_%s' % (self.workdir, pa + 1, pb + 1))
-                    nac.append(n)
+                path = self._export_file('nac_%s_%s' % (pa + 1, pb + 1))
+                if path is not None:
+                    nac.append(np.loadtxt(path))
             nac = np.array(nac)
 
         elif self.nactype == 'dcm':
             self.nnac = self.nstate
             nac = np.zeros((self.nstate, self.nstate))
-            if os.path.exists('%s/dcme' % self.workdir):
-                dcm = np.loadtxt('%s/dcme' % self.workdir)
+            path = self._export_file('dcme')
+            if path is not None:
+                dcm = np.loadtxt(path)
                 for pair in self.nac_coupling:
                     pa, pb = pair
                     nac[pa, pb] = dcm[pa, pb]
@@ -441,8 +458,9 @@ openqp ${OPENQP_PROJECT}.inp --nompi
 
         ## pack soc
         soc = []
-        if len(self.soc_coupling) > 0 and os.path.exists('%s/socme' % self.workdir):
-            table = np.loadtxt('%s/socme' % self.workdir, usecols=(0, 1, 5), ndmin=2)
+        path = self._export_file('socme')
+        if len(self.soc_coupling) > 0 and path is not None:
+            table = np.loadtxt(path, usecols=(0, 1, 5), ndmin=2)
             for pair in self.soc_coupling:
                 s1, s2 = pair
                 # assume low spin is in front of high spin (maybe generalize later)
